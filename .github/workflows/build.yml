@@ -1,6 +1,9 @@
 # Taruh di: .github/workflows/build.yml  (repo GitHub kosong pun bisa)
+# SEBELUM build: Settings -> Secrets and variables -> Actions
+#   API key ditulis langsung di kode (cari: API_KEYS_DI_SINI di app/build.gradle.kts di bawah), boleh banyak key, tanpa GitHub Secrets.
+#   Model bisa diganti langsung di aplikasi (kartu Google AI Studio). Bawaan: gemini-3.5-flash-lite
 # Jalankan: tab Actions -> "Build Tanya AI APK" -> Run workflow
-# Hasil: Artifacts -> TanyaAI-debug-apk
+# Hasil: Artifacts -> TanyaAI-release-apk  (APK release, signed, R8 obfuscated)
 name: Build Tanya AI APK
 
 on:
@@ -23,9 +26,15 @@ jobs:
         with:
           gradle-version: '8.9'
 
+      - name: Cache keystore (supaya APK bisa di-update tanpa uninstall)
+        uses: actions/cache@v4
+        with:
+          path: app/release.jks
+          key: tanyaai-keystore-v1
+
       - name: Generate Android project (semua source code ada di sini)
         run: |
-          mkdir -p app/src/main/java/com/example/tanyaai
+          mkdir -p app/src/main/java/com/tanyaai/app
           mkdir -p app/src/main/res/drawable
           mkdir -p app/src/main/res/mipmap-anydpi-v26
           mkdir -p app/src/main/res/values
@@ -61,21 +70,63 @@ jobs:
               id("com.android.application")
               id("org.jetbrains.kotlin.android")
           }
+
+          // ---- API key AI Studio: tulis langsung di sini (apa adanya) ----
+          // Boleh lebih dari satu. Tambah baris baru untuk key tambahan (pisahkan dengan koma).
+          // Aplikasi menggilir key, dan otomatis pindah ke key lain kalau kuota habis atau key gagal.
+          val API_KEYS_DI_SINI = listOf(
+              "AQ.Ab8RN6KZvCX0Ocw50SFQGS_oNs6Zi4ZDyTynO-_2WQfTI8fJRQ",
+              "AQ.Ab8RN6L9UxwikXlM6vNgVYYaZR2XFu9TQzdiNVrGTeJhYkqsbQ",
+              "AQ.Ab8RN6JcqWBrqNyBb-iHmOuYiwFXNbSIsJoPzaj3BYq6wFZ0-g"
+          )
+
+          val rawKey: String = API_KEYS_DI_SINI
+              .map { it.trim() }
+              .filter { it.isNotEmpty() && !it.startsWith("ISI_API_KEY") }
+              .joinToString(",")
+          val rawModel: String = (System.getenv("AISTUDIO_MODEL") ?: "").trim().ifEmpty { "gemini-3.5-flash-lite" }
+          val certSha: String = (System.getenv("CERT_SHA256") ?: "").trim().lowercase().replace(":", "")
+
           android {
-              namespace = "com.example.tanyaai"
+              namespace = "com.tanyaai.app"
               compileSdk = 34
               defaultConfig {
-                  applicationId = "com.example.tanyaai"
+                  applicationId = "com.tanyaai.app"
                   minSdk = 26
                   targetSdk = 34
-                  versionCode = 4
-                  versionName = "1.3"
+                  versionCode = 5
+                  versionName = "1.4"
+                  buildConfigField("String", "API_KEY", "\"" + rawKey + "\"")
+                  buildConfigField("String", "AI_MODEL", "\"" + rawModel + "\"")
+                  buildConfigField("String", "CERT_SHA256", "\"" + certSha + "\"")
+              }
+              buildFeatures { buildConfig = true }
+              signingConfigs {
+                  create("release") {
+                      storeFile = file(System.getenv("KS_PATH") ?: "release.jks")
+                      storePassword = System.getenv("KS_PASS") ?: "android"
+                      keyAlias = System.getenv("KS_ALIAS") ?: "tanyaai"
+                      keyPassword = System.getenv("KS_PASS") ?: "android"
+                  }
+              }
+              buildTypes {
+                  release {
+                      isMinifyEnabled = true
+                      isShrinkResources = true
+                      isDebuggable = false
+                      proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")
+                      signingConfig = signingConfigs.getByName("release")
+                  }
               }
               compileOptions {
                   sourceCompatibility = JavaVersion.VERSION_17
                   targetCompatibility = JavaVersion.VERSION_17
               }
               kotlinOptions { jvmTarget = "17" }
+              lint {
+                  checkReleaseBuilds = false
+                  abortOnError = false
+              }
           }
           dependencies {
               implementation("androidx.core:core-ktx:1.13.1")
@@ -85,10 +136,23 @@ jobs:
           EOF
 
           # ---------------- RESOURCES ----------------
+          cat > app/proguard-rules.pro <<'EOF'
+          -dontwarn okhttp3.**
+          -dontwarn okio.**
+          -dontwarn org.conscrypt.**
+          -dontwarn org.bouncycastle.**
+          -dontwarn org.openjsse.**
+          -repackageclasses ''
+          -allowaccessmodification
+          -overloadaggressively
+          -renamesourcefileattribute ''
+          -keepattributes !SourceFile,!LineNumberTable
+          EOF
+
           cat > app/src/main/res/values/strings.xml <<'EOF'
           <?xml version="1.0" encoding="utf-8"?>
           <resources>
-              <string name="a11y_desc">Hanya membaca tombol Volume atas untuk menyembunyikan atau menampilkan bola mengambang Tanya AI. Tidak membaca isi layar.</string>
+              <string name="a11y_desc">Hanya membaca tombol Volume atas untuk menyembunyikan atau menampilkan kotak mengambang Tanya AI. Tidak membaca isi layar.</string>
           </resources>
           EOF
 
@@ -107,7 +171,7 @@ jobs:
           cat > app/src/main/res/drawable/ic_logo_bg.xml <<'EOF'
           <?xml version="1.0" encoding="utf-8"?>
           <shape xmlns:android="http://schemas.android.com/apk/res/android" android:shape="rectangle">
-              <gradient android:angle="270" android:startColor="#5AC8FA" android:endColor="#007AFF"/>
+              <solid android:color="#000000"/>
           </shape>
           EOF
 
@@ -118,7 +182,7 @@ jobs:
               android:viewportWidth="108" android:viewportHeight="108">
               <path android:fillColor="#FFFFFF"
                   android:pathData="M40,32 H68 A10,10 0 0 1 78,42 V60 A10,10 0 0 1 68,70 H50 L38,80 V70 H40 A10,10 0 0 1 30,60 V42 A10,10 0 0 1 40,32 Z"/>
-              <path android:fillColor="#007AFF"
+              <path android:fillColor="#000000"
                   android:pathData="M54,40 C55.5,46 58,48.5 64,51 C58,53.5 55.5,56 54,62 C52.5,56 50,53.5 44,51 C50,48.5 52.5,46 54,40 Z"/>
           </vector>
           EOF
@@ -131,7 +195,7 @@ jobs:
               <group android:translateX="-6" android:translateY="-8">
                   <path android:fillColor="#FFFFFF"
                       android:pathData="M40,32 H68 A10,10 0 0 1 78,42 V60 A10,10 0 0 1 68,70 H50 L38,80 V70 H40 A10,10 0 0 1 30,60 V42 A10,10 0 0 1 40,32 Z"/>
-                  <path android:fillColor="#007AFF"
+                  <path android:fillColor="#000000"
                       android:pathData="M54,40 C55.5,46 58,48.5 64,51 C58,53.5 55.5,56 54,62 C52.5,56 50,53.5 44,51 C50,48.5 52.5,46 54,40 Z"/>
               </group>
           </vector>
@@ -157,6 +221,106 @@ jobs:
 
           cp app/src/main/res/mipmap-anydpi-v26/ic_launcher.xml app/src/main/res/mipmap-anydpi-v26/ic_launcher_round.xml
 
+          # ---------------- IKON VEKTOR (SVG), hitam putih ----------------
+          cat > app/src/main/res/drawable/ic_chat.xml <<'EOF'
+          <?xml version="1.0" encoding="utf-8"?>
+          <vector xmlns:android="http://schemas.android.com/apk/res/android"
+              android:width="24dp" android:height="24dp"
+              android:viewportWidth="24" android:viewportHeight="24">
+              <path android:fillColor="#000000" android:pathData="M20,2H4C2.9,2 2,2.9 2,4v18l4,-4h14c1.1,0 2,-0.9 2,-2V4C22,2.9 21.1,2 20,2z"/>
+          </vector>
+          EOF
+
+          cat > app/src/main/res/drawable/ic_edit.xml <<'EOF'
+          <?xml version="1.0" encoding="utf-8"?>
+          <vector xmlns:android="http://schemas.android.com/apk/res/android"
+              android:width="24dp" android:height="24dp"
+              android:viewportWidth="24" android:viewportHeight="24">
+              <path android:fillColor="#000000" android:pathData="M3,17.25V21h3.75L17.81,9.94l-3.75,-3.75L3,17.25zM20.71,7.04c0.39,-0.39 0.39,-1.02 0,-1.41l-2.34,-2.34c-0.39,-0.39 -1.02,-0.39 -1.41,0l-1.83,1.83 3.75,3.75 1.83,-1.83z"/>
+          </vector>
+          EOF
+
+          cat > app/src/main/res/drawable/ic_translate.xml <<'EOF'
+          <?xml version="1.0" encoding="utf-8"?>
+          <vector xmlns:android="http://schemas.android.com/apk/res/android"
+              android:width="24dp" android:height="24dp"
+              android:viewportWidth="24" android:viewportHeight="24">
+              <path android:fillColor="#000000" android:pathData="M12.87,15.07l-2.54,-2.51 0.03,-0.03c1.74,-1.94 2.98,-4.17 3.71,-6.53H17V4h-7V2H8v2H1v1.99h11.17C11.5,7.92 10.44,9.75 9,11.35 8.07,10.32 7.3,9.19 6.69,8h-2c0.73,1.63 1.73,3.17 2.98,4.56l-5.09,5.02L4,19l5,-5 3.11,3.11 0.76,-2.04zM18.5,10h-2L12,22h2l1.12,-3h4.75L21,22h2l-4.5,-12zM15.88,17l1.62,-4.33L19.12,17h-3.24z"/>
+          </vector>
+          EOF
+
+          cat > app/src/main/res/drawable/ic_check.xml <<'EOF'
+          <?xml version="1.0" encoding="utf-8"?>
+          <vector xmlns:android="http://schemas.android.com/apk/res/android"
+              android:width="24dp" android:height="24dp"
+              android:viewportWidth="24" android:viewportHeight="24">
+              <path android:fillColor="#000000" android:pathData="M12,2C6.48,2 2,6.48 2,12s4.48,10 10,10 10,-4.48 10,-10S17.52,2 12,2zM10,17l-5,-5 1.41,-1.41L10,14.17l7.59,-7.59L19,8l-9,9z"/>
+          </vector>
+          EOF
+
+          cat > app/src/main/res/drawable/ic_cross.xml <<'EOF'
+          <?xml version="1.0" encoding="utf-8"?>
+          <vector xmlns:android="http://schemas.android.com/apk/res/android"
+              android:width="24dp" android:height="24dp"
+              android:viewportWidth="24" android:viewportHeight="24">
+              <path android:fillColor="#000000" android:pathData="M12,2C6.47,2 2,6.47 2,12s4.47,10 10,10 10,-4.47 10,-10S17.53,2 12,2zM17,15.59L15.59,17 12,13.41 8.41,17 7,15.59 10.59,12 7,8.41 8.41,7 12,10.59 15.59,7 17,8.41 13.41,12 17,15.59z"/>
+          </vector>
+          EOF
+
+          cat > app/src/main/res/drawable/ic_layers.xml <<'EOF'
+          <?xml version="1.0" encoding="utf-8"?>
+          <vector xmlns:android="http://schemas.android.com/apk/res/android"
+              android:width="24dp" android:height="24dp"
+              android:viewportWidth="24" android:viewportHeight="24">
+              <path android:fillColor="#000000" android:pathData="M11.99,18.54l-7.37,-5.73L3,14.07l9,7 9,-7 -1.63,-1.27 -7.38,5.74zM12,16l7.36,-5.73L21,9l-9,-7 -9,7 1.63,1.27L12,16z"/>
+          </vector>
+          EOF
+
+          cat > app/src/main/res/drawable/ic_apps.xml <<'EOF'
+          <?xml version="1.0" encoding="utf-8"?>
+          <vector xmlns:android="http://schemas.android.com/apk/res/android"
+              android:width="24dp" android:height="24dp"
+              android:viewportWidth="24" android:viewportHeight="24">
+              <path android:fillColor="#000000" android:pathData="M4,8h4V4H4v4zM10,20h4v-4h-4v4zM4,20h4v-4H4v4zM4,14h4v-4H4v4zM10,14h4v-4h-4v4zM16,4v4h4V4h-4zM10,8h4V4h-4v4zM16,14h4v-4h-4v4zM16,20h4v-4h-4v4z"/>
+          </vector>
+          EOF
+
+          cat > app/src/main/res/drawable/ic_access.xml <<'EOF'
+          <?xml version="1.0" encoding="utf-8"?>
+          <vector xmlns:android="http://schemas.android.com/apk/res/android"
+              android:width="24dp" android:height="24dp"
+              android:viewportWidth="24" android:viewportHeight="24">
+              <path android:fillColor="#000000" android:pathData="M12,2c1.1,0 2,0.9 2,2s-0.9,2 -2,2 -2,-0.9 -2,-2 0.9,-2 2,-2zM21,9h-6v13h-2v-6h-2v6H9V9H3V7h18v2z"/>
+          </vector>
+          EOF
+
+          cat > app/src/main/res/drawable/ic_spark.xml <<'EOF'
+          <?xml version="1.0" encoding="utf-8"?>
+          <vector xmlns:android="http://schemas.android.com/apk/res/android"
+              android:width="24dp" android:height="24dp"
+              android:viewportWidth="24" android:viewportHeight="24">
+              <path android:fillColor="#000000" android:pathData="M12,2l2.4,7.6L22,12l-7.6,2.4L12,22l-2.4,-7.6L2,12l7.6,-2.4z"/>
+          </vector>
+          EOF
+
+          cat > app/src/main/res/drawable/ic_contrast.xml <<'EOF'
+          <?xml version="1.0" encoding="utf-8"?>
+          <vector xmlns:android="http://schemas.android.com/apk/res/android"
+              android:width="24dp" android:height="24dp"
+              android:viewportWidth="24" android:viewportHeight="24">
+              <path android:fillColor="#000000" android:pathData="M12,2C6.48,2 2,6.48 2,12s4.48,10 10,10 10,-4.48 10,-10S17.52,2 12,2zM12,20V4c4.41,0 8,3.59 8,8s-3.59,8 -8,8z"/>
+          </vector>
+          EOF
+
+          cat > app/src/main/res/drawable/ic_help.xml <<'EOF'
+          <?xml version="1.0" encoding="utf-8"?>
+          <vector xmlns:android="http://schemas.android.com/apk/res/android"
+              android:width="24dp" android:height="24dp"
+              android:viewportWidth="24" android:viewportHeight="24">
+              <path android:fillColor="#000000" android:pathData="M11,18h2v-2h-2v2zM12,2C6.48,2 2,6.48 2,12s4.48,10 10,10 10,-4.48 10,-10S17.52,2 12,2zM12,20c-4.41,0 -8,-3.59 -8,-8s3.59,-8 8,-8 8,3.59 8,8 -3.59,8 -8,8zM12,6c-2.21,0 -4,1.79 -4,4h2c0,-1.1 0.9,-2 2,-2s2,0.9 2,2c0,2 -3,1.75 -3,5h2c0,-2.25 3,-2.5 3,-5 0,-2.21 -1.79,-4 -4,-4z"/>
+          </vector>
+          EOF
+
           # ---------------- MANIFEST ----------------
           cat > app/src/main/AndroidManifest.xml <<'EOF'
           <?xml version="1.0" encoding="utf-8"?>
@@ -172,6 +336,7 @@ jobs:
                   android:icon="@mipmap/ic_launcher"
                   android:roundIcon="@mipmap/ic_launcher_round"
                   android:allowBackup="false"
+                  android:usesCleartextTraffic="false"
                   android:theme="@android:style/Theme.Material.Light">
 
                   <activity android:name=".MainActivity"
@@ -218,8 +383,8 @@ jobs:
           EOF
 
           # ---------------- UI HELPER ----------------
-          cat > app/src/main/java/com/example/tanyaai/Ui.kt <<'EOF'
-          package com.example.tanyaai
+          cat > app/src/main/java/com/tanyaai/app/Ui.kt <<'EOF'
+          package com.tanyaai.app
 
           import android.content.Context
           import android.content.res.Configuration
@@ -236,21 +401,36 @@ jobs:
           import android.widget.TextView
 
           class Palette(val dark: Boolean) {
-              val bg = if (dark) 0xFF000000.toInt() else 0xFFF2F2F7.toInt()
-              val card = if (dark) 0xFF1C1C1E.toInt() else 0xFFFFFFFF.toInt()
+              // Hitam putih saja. Abu-abu hanya untuk teks pendukung dan garis tipis.
+              val bg = if (dark) 0xFF000000.toInt() else 0xFFFFFFFF.toInt()
+              val card = bg
               val label = if (dark) 0xFFFFFFFF.toInt() else 0xFF000000.toInt()
-              val secondary = 0xFF8E8E93.toInt()
-              val accent = if (dark) 0xFF0A84FF.toInt() else 0xFF007AFF.toInt()
-              val fill = if (dark) 0xFF2C2C2E.toInt() else 0xFFE5E5EA.toInt()
-              val segSel = if (dark) 0xFF636366.toInt() else 0xFFFFFFFF.toInt()
-              val green = if (dark) 0xFF30D158.toInt() else 0xFF34C759.toInt()
-              val red = if (dark) 0xFFFF453A.toInt() else 0xFFFF3B30.toInt()
+              val secondary = 0xFF8A8A8A.toInt()
+              val accent = label
+              val onAccent = bg
+              val fill = bg
+              val segSel = label
+              val green = label
+              val red = label
           }
 
           object Ui {
               fun prefs(c: Context) = c.getSharedPreferences("tanyaai", Context.MODE_PRIVATE)
 
               fun dp(c: Context, v: Int): Int = (v * c.resources.displayMetrics.density).toInt()
+
+              // Model gratis (free tier Google AI Studio) yang bisa dipilih di aplikasi
+              val MODELS = listOf(
+                  "gemini-3.8-flash" to "Gemini 3.8 Flash (paling pintar)",
+                  "gemini-3.6-flash" to "Gemini 3.6 Flash",
+                  "gemini-3.5-flash-lite" to "Gemini 3.5 Flash-Lite (cepat, hemat kuota)",
+                  "gemini-3.1-flash-lite" to "Gemini 3.1 Flash-Lite",
+                  "gemini-flash-latest" to "Otomatis (Flash terbaru)"
+              )
+
+              // Model terpilih; kalau belum memilih, pakai bawaan dari build
+              fun model(c: Context): String =
+                  prefs(c).getString("model", null)?.takeIf { it.isNotBlank() } ?: BuildConfig.AI_MODEL
 
               fun palette(c: Context): Palette {
                   val dark = when (prefs(c).getString("theme", "auto")) {
@@ -289,6 +469,40 @@ jobs:
                       cornerRadius = radiusDp * c.resources.displayMetrics.density
                   }
 
+              // Kotak dengan garis tepi (gaya hitam putih)
+              fun outlineBg(color: Int, stroke: Int, radiusDp: Float, c: Context, strokeDp: Int = 1): GradientDrawable =
+                  GradientDrawable().apply {
+                      setColor(color)
+                      setStroke(dp(c, strokeDp), stroke)
+                      cornerRadius = radiusDp * c.resources.displayMetrics.density
+                  }
+
+              // Ikon vektor (SVG) berwarna sesuai tema
+              fun icon(c: Context, res: Int, color: Int, sizeDp: Int): ImageView =
+                  ImageView(c).apply {
+                      setImageResource(res)
+                      setColorFilter(color)
+                      layoutParams = LinearLayout.LayoutParams(dp(c, sizeDp), dp(c, sizeDp))
+                  }
+
+              // Judul kartu: ikon + teks tebal
+              fun heading(c: Context, p: Palette, res: Int, title: String): LinearLayout =
+                  LinearLayout(c).apply {
+                      orientation = LinearLayout.HORIZONTAL
+                      gravity = Gravity.CENTER_VERTICAL
+                      addView(icon(c, res, p.label, 20))
+                      addView(text(c, title, 16f, p.label, true).apply { setPadding(dp(c, 10), 0, 0, 0) })
+                  }
+
+              // Status: ikon centang / silang + teks
+              fun status(c: Context, p: Palette, ok: Boolean, yes: String, no: String): LinearLayout =
+                  LinearLayout(c).apply {
+                      orientation = LinearLayout.HORIZONTAL
+                      gravity = Gravity.CENTER_VERTICAL
+                      addView(icon(c, if (ok) R.drawable.ic_check else R.drawable.ic_cross, p.label, 16))
+                      addView(text(c, if (ok) yes else no, 14f, p.label, true).apply { setPadding(dp(c, 6), 0, 0, 0) })
+                  }
+
               fun text(c: Context, s: String, size: Float, color: Int, bold: Boolean = false): TextView =
                   TextView(c).apply {
                       text = s
@@ -303,8 +517,9 @@ jobs:
                       isAllCaps = false
                       textSize = 16f
                       setTypeface(font(c), Typeface.BOLD)
-                      setTextColor(if (filled) Color.WHITE else p.accent)
-                      background = roundBg(if (filled) p.accent else p.fill, 14f, c)
+                      setTextColor(if (filled) p.onAccent else p.label)
+                      background = if (filled) roundBg(p.label, 14f, c)
+                      else outlineBg(p.bg, p.label, 14f, c)
                       stateListAnimator = null
                       minHeight = 0
                       minimumHeight = 0
@@ -316,7 +531,7 @@ jobs:
                   LinearLayout(c).apply {
                       orientation = LinearLayout.VERTICAL
                       setPadding(dp(c, 16), dp(c, 14), dp(c, 16), dp(c, 14))
-                      background = roundBg(p.card, 16f, c)
+                      background = outlineBg(p.card, p.secondary, 16f, c)
                   }
 
               // Kolom teks satu baris, disamarkan (untuk API key)
@@ -330,7 +545,7 @@ jobs:
                       setTextColor(p.label)
                       setHintTextColor(p.secondary)
                       setTypeface(font(c))
-                      background = roundBg(p.fill, 10f, c)
+                      background = outlineBg(p.bg, p.secondary, 10f, c)
                       setPadding(dp(c, 12), dp(c, 12), dp(c, 12), dp(c, 12))
                   }
 
@@ -346,7 +561,7 @@ jobs:
                       setTextColor(p.label)
                       setHintTextColor(p.secondary)
                       setTypeface(font(c))
-                      background = roundBg(p.fill, 10f, c)
+                      background = outlineBg(p.bg, p.secondary, 10f, c)
                       setPadding(dp(c, 12), dp(c, 10), dp(c, 12), dp(c, 10))
                   }
 
@@ -357,12 +572,12 @@ jobs:
               ): LinearLayout {
                   val row = LinearLayout(c).apply {
                       orientation = LinearLayout.HORIZONTAL
-                      background = roundBg(p.fill, 10f, c)
+                      background = outlineBg(p.bg, p.secondary, 10f, c)
                       setPadding(dp(c, 2), dp(c, 2), dp(c, 2), dp(c, 2))
                   }
                   for ((value, label) in options) {
                       val sel = value == selected
-                      val tv = text(c, label, 14f, if (sel) p.label else p.secondary, sel).apply {
+                      val tv = text(c, label, 14f, if (sel) p.bg else p.secondary, sel).apply {
                           gravity = Gravity.CENTER
                           setPadding(0, dp(c, 8), 0, dp(c, 8))
                           if (sel) background = roundBg(p.segSel, 8f, c)
@@ -376,29 +591,48 @@ jobs:
               fun logo(c: Context, sizeDp: Int): ImageView =
                   ImageView(c).apply {
                       setImageResource(R.drawable.ic_logo_header)
-                      background = GradientDrawable(
-                          GradientDrawable.Orientation.TOP_BOTTOM,
-                          intArrayOf(0xFF5AC8FA.toInt(), 0xFF007AFF.toInt())
-                      ).apply { cornerRadius = dp(c, sizeDp) * 0.225f }
+                      background = GradientDrawable().apply {
+                          setColor(0xFF000000.toInt())
+                          setStroke(dp(c, 2), 0xFFFFFFFF.toInt())
+                          cornerRadius = dp(c, sizeDp) * 0.225f
+                      }
                       layoutParams = LinearLayout.LayoutParams(dp(c, sizeDp), dp(c, sizeDp))
                   }
 
-              // Bola mengambang (bulat, gradien biru)
-              fun ball(c: Context): ImageView =
-                  ImageView(c).apply {
-                      setImageResource(R.drawable.ic_logo_header)
-                      background = GradientDrawable(
-                          GradientDrawable.Orientation.TOP_BOTTOM,
-                          intArrayOf(0xFF5AC8FA.toInt(), 0xFF007AFF.toInt())
-                      ).apply { setShape(GradientDrawable.OVAL) }
-                      alpha = 0.95f
+              // Fitur di kotak mengambang: (mode, label, ikon)
+              val FEATURES = listOf(
+                  Triple("umum", "Umum", R.drawable.ic_chat),
+                  Triple("soal", "Soal", R.drawable.ic_edit),
+                  Triple("terjemah", "Terjemah", R.drawable.ic_translate)
+              )
+              const val ROW_DP = 40
+              const val PAD_DP = 6
+
+              // Satu kotak persegi panjang berisi semua fitur (hitam putih)
+              fun featureBox(c: Context, p: Palette): LinearLayout =
+                  LinearLayout(c).apply {
+                      orientation = LinearLayout.VERTICAL
+                      setPadding(dp(c, PAD_DP), dp(c, PAD_DP), dp(c, PAD_DP), dp(c, PAD_DP))
+                      background = outlineBg(p.bg, p.label, 10f, c, 2)
+                      elevation = dp(c, 6).toFloat()
+                      for ((mode, label, res) in FEATURES) {
+                          val row = LinearLayout(c).apply {
+                              orientation = LinearLayout.HORIZONTAL
+                              gravity = Gravity.CENTER_VERTICAL
+                              tag = mode
+                              setPadding(dp(c, 8), 0, dp(c, 8), 0)
+                              addView(icon(c, res, p.label, 20))
+                              addView(text(c, label, 13f, p.label, true).apply { setPadding(dp(c, 10), 0, 0, 0) })
+                          }
+                          addView(row, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, dp(c, ROW_DP)))
+                      }
                   }
           }
           EOF
 
           # ---------------- LAYANAN TOMBOL VOLUME (aksesibilitas) ----------------
-          cat > app/src/main/java/com/example/tanyaai/VolumeKeyService.kt <<'EOF'
-          package com.example.tanyaai
+          cat > app/src/main/java/com/tanyaai/app/VolumeKeyService.kt <<'EOF'
+          package com.tanyaai.app
 
           import android.accessibilityservice.AccessibilityService
           import android.view.KeyEvent
@@ -423,12 +657,81 @@ jobs:
           }
           EOF
 
+          cat > app/src/main/java/com/tanyaai/app/Protect.kt <<'EOF'
+          package com.tanyaai.app
+
+          import android.content.Context
+          import android.content.pm.ApplicationInfo
+          import android.content.pm.PackageManager
+          import android.os.Build
+          import android.os.Debug
+          import java.io.File
+          import java.security.MessageDigest
+
+          // API key AI Studio (diisi saat build dari kode)
+          object Secret {
+              fun keys(): List<String> =
+                      BuildConfig.API_KEY.split(",").map { it.trim() }.filter { it.isNotEmpty() }
+          }
+
+          // Pemeriksaan anti-bongkar: signature APK, debugger, hook (Frida/Xposed)
+          object Protect {
+              fun ok(c: Context): Boolean = try {
+                  !debuggable(c) && !debuggerAttached() && !hooked() && signatureOk(c)
+              } catch (e: Throwable) {
+                  false
+              }
+
+              private fun debuggable(c: Context): Boolean =
+                  (c.applicationInfo.flags and ApplicationInfo.FLAG_DEBUGGABLE) != 0
+
+              private fun debuggerAttached(): Boolean {
+                  if (Debug.isDebuggerConnected() || Debug.waitingForDebugger()) return true
+                  return try {
+                      File("/proc/self/status").useLines { seq ->
+                          seq.any { it.startsWith("TracerPid:") && it.substringAfter(':').trim() != "0" }
+                      }
+                  } catch (e: Exception) {
+                      false
+                  }
+              }
+
+              private fun hooked(): Boolean = try {
+                  File("/proc/self/maps").useLines { seq ->
+                      seq.any { it.contains("frida", true) || it.contains("xposed", true) }
+                  }
+              } catch (e: Exception) {
+                  false
+              }
+
+              @Suppress("DEPRECATION")
+              private fun signatureOk(c: Context): Boolean {
+                  val want = BuildConfig.CERT_SHA256
+                  if (want.isEmpty()) return true
+                  val pm = c.packageManager
+                  val sigs = if (Build.VERSION.SDK_INT >= 28) {
+                      pm.getPackageInfo(c.packageName, PackageManager.GET_SIGNING_CERTIFICATES)
+                          .signingInfo?.apkContentsSigners
+                  } else {
+                      pm.getPackageInfo(c.packageName, PackageManager.GET_SIGNATURES).signatures
+                  } ?: return false
+                  if (sigs.isEmpty()) return false
+                  val md = MessageDigest.getInstance("SHA-256")
+                  return sigs.all { sg ->
+                      md.reset()
+                      md.digest(sg.toByteArray()).joinToString("") { "%02x".format(it) } == want
+                  }
+              }
+          }
+          EOF
+
           # ---------------- LAYAR UTAMA ----------------
-          cat > app/src/main/java/com/example/tanyaai/MainActivity.kt <<'EOF'
-          package com.example.tanyaai
+          cat > app/src/main/java/com/tanyaai/app/MainActivity.kt <<'EOF'
+          package com.tanyaai.app
 
           import android.app.Activity
           import android.app.AlertDialog
+          import android.content.ComponentName
           import android.content.Intent
           import android.content.pm.PackageManager
           import android.graphics.drawable.ColorDrawable
@@ -438,20 +741,28 @@ jobs:
           import android.provider.Settings
           import android.view.Gravity
           import android.view.View
-          import android.widget.EditText
+          import android.view.WindowManager
           import android.widget.LinearLayout
           import android.widget.ScrollView
           import android.widget.Toast
 
           class MainActivity : Activity() {
-              private lateinit var keyField: EditText
-              private var draft: String? = null
-              private var draftModel: String? = null
-              private var resetDraft = false
-              private lateinit var modelField: EditText
 
               override fun onCreate(savedInstanceState: Bundle?) {
                   super.onCreate(savedInstanceState)
+                  // Blokir screenshot / rekam layar / preview recent apps
+                  window.setFlags(
+                      WindowManager.LayoutParams.FLAG_SECURE,
+                      WindowManager.LayoutParams.FLAG_SECURE
+                  )
+                  if (!Protect.ok(this)) {
+                      Toast.makeText(
+                          this, "Aplikasi tidak lolos pemeriksaan keamanan. Pasang ulang APK resmi.",
+                          Toast.LENGTH_LONG
+                      ).show()
+                      finish()
+                      return
+                  }
                   val prefs = Ui.prefs(this)
                   if (!Settings.canDrawOverlays(this) && !prefs.getBoolean("askedPerm", false)) {
                       prefs.edit().putBoolean("askedPerm", true).apply()
@@ -461,6 +772,7 @@ jobs:
 
               override fun onResume() {
                   super.onResume()
+                  if (isFinishing) return
                   val prefs = Ui.prefs(this)
                   if (prefs.getBoolean("bubble_enabled", false) &&
                       Settings.canDrawOverlays(this) && OverlayService.instance == null
@@ -478,16 +790,17 @@ jobs:
 
               private fun openOverlaySettings() {
                   startActivity(
-                      Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION,
-                          Uri.parse("package:" + packageName))
+                      Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION, Uri.parse("package:" + packageName))
                   )
               }
 
+              // Dicocokkan lewat ComponentName (aman walau nama kelas diacak R8)
               private fun a11yEnabled(): Boolean {
                   val s = Settings.Secure.getString(
                       contentResolver, Settings.Secure.ENABLED_ACCESSIBILITY_SERVICES
                   ) ?: return false
-                  return s.contains(packageName) && s.contains("VolumeKeyService")
+                  val me = ComponentName(this, VolumeKeyService::class.java)
+                  return s.split(':').any { ComponentName.unflattenFromString(it) == me }
               }
 
               private fun askOverlay() {
@@ -496,18 +809,13 @@ jobs:
                   else android.R.style.Theme_Material_Light_Dialog_Alert
                   AlertDialog.Builder(this, style)
                       .setTitle("Izinkan tampil di atas aplikasi lain")
-                      .setMessage("Tanya AI perlu izin ini supaya bola dan panel jawaban bisa muncul di atas aplikasi atau web yang sedang kamu buka.")
+                      .setMessage("Tanya AI perlu izin ini supaya kotak fitur dan panel jawaban bisa muncul di atas aplikasi atau web yang sedang kamu buka.")
                       .setPositiveButton("Izinkan") { _, _ -> openOverlaySettings() }
                       .setNegativeButton("Nanti", null)
                       .show()
               }
 
               private fun render() {
-                  if (::keyField.isInitialized && !resetDraft) {
-                      draft = keyField.text.toString()
-                      draftModel = modelField.text.toString()
-                  }
-                  resetDraft = false
                   val c: Activity = this
                   val p = Ui.palette(c)
                   val prefs = Ui.prefs(c)
@@ -546,13 +854,8 @@ jobs:
                       val row = LinearLayout(c).apply {
                           orientation = LinearLayout.HORIZONTAL
                           gravity = Gravity.CENTER_VERTICAL
-                          addView(Ui.text(c, "Tampil di atas aplikasi lain", 16f, p.label), weight1())
-                          addView(
-                              Ui.text(
-                                  c, if (overlayOk) "Aktif" else "Belum aktif", 15f,
-                                  if (overlayOk) p.green else p.red, true
-                              )
-                          )
+                          addView(Ui.heading(c, p, R.drawable.ic_layers, "Tampil di atas aplikasi lain"), weight1())
+                          addView(Ui.status(c, p, overlayOk, "Aktif", "Belum aktif"))
                       }
                       addView(row)
                       addView(
@@ -562,7 +865,7 @@ jobs:
                       )
                   }
 
-                  // Kartu bola mengambang
+                  // Kartu bola fitur
                   val bubbleSeg = Ui.segmented(
                       c, p, listOf("off" to "Mati", "on" to "Nyala"),
                       if (prefs.getBoolean("bubble_enabled", false)) "on" else "off"
@@ -597,26 +900,21 @@ jobs:
                   val a11yRow = LinearLayout(c).apply {
                       orientation = LinearLayout.HORIZONTAL
                       gravity = Gravity.CENTER_VERTICAL
-                      addView(Ui.text(c, "Aksesibilitas (tombol volume)", 14f, p.label), weight1())
-                      addView(
-                          Ui.text(
-                              c, if (a11yOk) "Aktif" else "Belum aktif", 14f,
-                              if (a11yOk) p.green else p.red, true
-                          )
-                      )
+                      addView(Ui.heading(c, p, R.drawable.ic_access, "Aksesibilitas (tombol volume)"), weight1())
+                      addView(Ui.status(c, p, a11yOk, "Aktif", "Belum aktif"))
                   }
                   val bubbleCard = Ui.card(c, p).apply {
-                      addView(Ui.text(c, "Bola mengambang", 16f, p.label, true))
+                      addView(Ui.heading(c, p, R.drawable.ic_apps, "Kotak fitur mengambang"))
                       addView(
                           Ui.text(
                               c,
-                              "Ketuk bola untuk membuka semua fitur: ketik/tempel pertanyaan, mode Umum/Soal/Terjemah, salin jawaban. Bola bisa digeser.",
+                              "Satu kotak persegi panjang berisi 3 fitur: Umum, Soal, Terjemah. Sekali ketuk salah satu fitur, panel langsung terbuka di fitur itu dengan kolom teks siap diketik/ditempel/diubah. Kotak bisa digeser.",
                               12f, p.secondary
                           )
                       )
                       addView(bubbleSeg, lp(10))
                       addView(
-                          Ui.text(c, "Tombol Volume atas = sembunyikan / tampilkan bola", 12f, p.secondary),
+                          Ui.text(c, "Tombol Volume atas = sembunyikan / tampilkan kotak", 12f, p.secondary),
                           lp(14)
                       )
                       addView(volSeg, lp(4))
@@ -631,53 +929,48 @@ jobs:
                       addView(
                           Ui.text(
                               c,
-                              "Cari \"Tanya AI\" lalu aktifkan. Layanan ini hanya membaca tombol Volume atas, bukan isi layar. Selama bola aktif, notifikasi Tanya AI tetap tampil dan menyediakan tombol Matikan. Android 13+: jika tombol aksesibilitas abu-abu, buka Info aplikasi, menu titik tiga, lalu Izinkan pengaturan terbatas.",
+                              "Cari \"Tanya AI\" lalu aktifkan. Layanan ini hanya membaca tombol Volume atas, bukan isi layar. Selama kotak aktif, notifikasi Tanya AI tetap tampil dan menyediakan tombol Matikan. Android 13+: jika tombol aksesibilitas abu-abu, buka Info aplikasi, menu titik tiga, lalu Izinkan pengaturan terbatas.",
                               12f, p.secondary
                           ), lp(8)
                       )
                   }
 
-                  // Kartu penyedia AI + API key
-                  val provider = prefs.getString("provider", "gemini") ?: "gemini"
-                  val isOpenAi = provider == "openai"
-                  val providerSeg = Ui.segmented(
-                      c, p, listOf("gemini" to "Gemini", "openai" to "OpenAI"), provider
-                  ) {
-                      prefs.edit().putString("provider", it).apply()
-                      resetDraft = true
-                      render()
-                  }
-                  val defModel = if (isOpenAi) AiClient.DEF_OPENAI else AiClient.DEF_GEMINI
-                  keyField = Ui.field(
-                      c, p, (if (isOpenAi) "sk-..." else "AIza..."),
-                      draft ?: prefs.getString("key_" + provider, "").orEmpty()
-                  )
-                  modelField = Ui.field(
-                      c, p, defModel,
-                      draftModel ?: prefs.getString("model_" + provider, "").orEmpty(), false
-                  )
-                  val keyCard = Ui.card(c, p).apply {
-                      addView(Ui.text(c, "Penyedia AI & API key", 16f, p.label, true))
-                      addView(providerSeg, lp(10))
+                  // Kartu AI Studio (key & model sudah ditanam, tidak bisa diubah dari aplikasi)
+                  val keyOk = Secret.keys().isNotEmpty()
+                  val aiCard = Ui.card(c, p).apply {
+                      val row = LinearLayout(c).apply {
+                          orientation = LinearLayout.HORIZONTAL
+                          gravity = Gravity.CENTER_VERTICAL
+                          addView(Ui.heading(c, p, R.drawable.ic_spark, "Google AI Studio (Gemini)"), weight1())
+                          addView(Ui.status(c, p, keyOk, "Siap (" + Secret.keys().size + " key)", "Key belum ada"))
+                      }
+                      addView(row)
+                      addView(Ui.text(c, "Pilih model gratis (ketuk untuk ganti):", 13f, p.secondary), lp(8))
+                      val curModel = Ui.model(c)
+                      for ((id, label) in Ui.MODELS) {
+                          val sel = id == curModel
+                          val row = LinearLayout(c).apply {
+                              orientation = LinearLayout.HORIZONTAL
+                              gravity = Gravity.CENTER_VERTICAL
+                              background = Ui.outlineBg(p.bg, if (sel) p.label else p.secondary, 10f, c, if (sel) 2 else 1)
+                              setPadding(Ui.dp(c, 12), Ui.dp(c, 10), Ui.dp(c, 12), Ui.dp(c, 10))
+                              addView(Ui.text(c, label, 14f, p.label, sel), weight1())
+                              if (sel) addView(Ui.icon(c, R.drawable.ic_check, p.label, 18))
+                              setOnClickListener {
+                                  prefs.edit().putString("model", id).apply()
+                                  render()
+                              }
+                          }
+                          addView(row, lp(6))
+                      }
                       addView(
                           Ui.text(
                               c,
-                              (if (isOpenAi) "Buat key di platform.openai.com/api-keys (pay-per-use, perlu saldo)." else "Buat key di aistudio.google.com/apikey (tersedia tier gratis)."),
+                              if (keyOk) Secret.keys().size.toString() + " API key tertanam. Permintaan digilir antar key, dan otomatis pindah ke key lain kalau kuota habis."
+                              else "API key belum tertanam. Isi API_KEYS_DI_SINI di app/build.gradle.kts lalu jalankan build ulang.",
                               12f, p.secondary
-                          ), lp(8)
+                          ), lp(4)
                       )
-                      addView(keyField, lp(8))
-                      addView(Ui.text(c, "Model (kosongkan untuk bawaan: " + defModel + ")", 12f, p.secondary), lp(10))
-                      addView(modelField, lp(4))
-                      addView(Ui.button(c, "Simpan", p) {
-                          prefs.edit()
-                              .putString("key_" + provider, keyField.text.toString().trim())
-                              .putString("model_" + provider, modelField.text.toString().trim())
-                              .apply()
-                          draft = null
-                          draftModel = null
-                          Toast.makeText(c, "Tersimpan", Toast.LENGTH_SHORT).show()
-                      }, lp(10))
                   }
 
                   // Kartu tampilan
@@ -698,7 +991,7 @@ jobs:
                       render()
                   }
                   val lookCard = Ui.card(c, p).apply {
-                      addView(Ui.text(c, "Tampilan", 16f, p.label, true))
+                      addView(Ui.heading(c, p, R.drawable.ic_contrast, "Tampilan"))
                       addView(Ui.text(c, "Tema", 12f, p.secondary), lp(10))
                       addView(themeSeg, lp(4))
                       addView(Ui.text(c, "Font", 12f, p.secondary), lp(12))
@@ -707,11 +1000,11 @@ jobs:
 
                   // Kartu cara pakai
                   val helpCard = Ui.card(c, p).apply {
-                      addView(Ui.text(c, "Cara pakai", 16f, p.label, true))
+                      addView(Ui.heading(c, p, R.drawable.ic_help, "Cara pakai"))
                       addView(
                           Ui.text(
                               c,
-                              "1. Pilih penyedia AI (Gemini/OpenAI), isi API key, lalu Simpan.\n2. Aktifkan izin tampil di atas aplikasi lain.\n3. Nyalakan bola mengambang, lalu ketuk bola untuk membuka panel.\n4. Atau blok teks di aplikasi/web apa pun dan pilih \"Tanya AI\" di menu.\n5. Volume atas menyembunyikan atau menampilkan bola.",
+                              "1. Aktifkan izin tampil di atas aplikasi lain.\n2. Nyalakan kotak fitur. Muncul satu kotak berisi 3 fitur: Umum, Soal, Terjemah.\n3. Ketuk salah satu fitur di kotak, panel langsung terbuka dengan kolom teks aktif. Ketik, tempel, atau ubah teks soal lalu Kirim.\n4. Atau blok teks di aplikasi/web apa pun dan pilih \"Tanya AI\" di menu.\n5. Volume atas menyembunyikan atau menampilkan kotak.",
                               14f, p.secondary
                           ), lp(8)
                       )
@@ -724,7 +1017,7 @@ jobs:
                       addView(header)
                       addView(permCard, lp(24))
                       addView(bubbleCard, lp(14))
-                      addView(keyCard, lp(14))
+                      addView(aiCard, lp(14))
                       addView(lookCard, lp(14))
                       addView(helpCard, lp(14))
                   }
@@ -733,8 +1026,8 @@ jobs:
           }
           EOF
 
-          cat > app/src/main/java/com/example/tanyaai/AskActivity.kt <<'EOF'
-          package com.example.tanyaai
+          cat > app/src/main/java/com/tanyaai/app/AskActivity.kt <<'EOF'
+          package com.tanyaai.app
 
           import android.app.Activity
           import android.content.Intent
@@ -748,6 +1041,10 @@ jobs:
                   super.onCreate(savedInstanceState)
                   val text = intent.getCharSequenceExtra(Intent.EXTRA_PROCESS_TEXT)?.toString()
 
+                  if (!Protect.ok(this)) {
+                      finish()
+                      return
+                  }
                   if (!Settings.canDrawOverlays(this)) {
                       Toast.makeText(this, "Izinkan 'tampil di atas aplikasi lain' dulu", Toast.LENGTH_LONG).show()
                       startActivity(Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION,
@@ -766,8 +1063,8 @@ jobs:
           }
           EOF
 
-          cat > app/src/main/java/com/example/tanyaai/AiClient.kt <<'EOF'
-          package com.example.tanyaai
+          cat > app/src/main/java/com/tanyaai/app/AiClient.kt <<'EOF'
+          package com.tanyaai.app
 
           import android.content.Context
           import kotlinx.coroutines.Dispatchers
@@ -781,10 +1078,8 @@ jobs:
           import org.json.JSONObject
           import java.util.concurrent.TimeUnit
 
+          // Hanya Google AI Studio (Gemini). Key & model ditanam saat build.
           object AiClient {
-              const val DEF_GEMINI = "gemini-flash-latest"
-              const val DEF_OPENAI = "gpt-5-mini"
-
               private val http = OkHttpClient.Builder()
                   .readTimeout(120, TimeUnit.SECONDS)
                   .build()
@@ -812,16 +1107,40 @@ jobs:
           terjemahkan ke Inggris. Beri hanya terjemahan, plus satu catatan singkat jika ada
           istilah yang butuh penjelasan."""
 
+              private const val ATURAN = """ATURAN FORMAT DAN KETEPATAN (wajib):
+          - Tulis teks biasa saja. Dilarang memakai markdown atau simbol hiasan: tanpa tanda bintang,
+            tanpa tagar judul, tanpa backtick, tanpa tabel, tanpa garis pemisah, tanpa emoji.
+          - Untuk daftar pakai angka (1. 2. 3.) atau kalimat biasa, bukan simbol.
+          - Rumus tulis polos seperti x^2, a/b, akar(9), bukan LaTeX atau simbol dolar.
+          - Prioritaskan ketepatan dan kebenaran. Periksa ulang hitungan dan fakta sebelum menjawab.
+          - Jangan menebak. Jika tidak yakin atau data kurang, katakan apa adanya.
+          - Langsung ke inti, tanpa basa-basi pembuka atau penutup."""
+
               private fun systemFor(mode: String): String = when (mode) {
                   "soal" -> SOAL
                   "terjemah" -> TERJEMAH
                   else -> UMUM
+              } + "\n\n" + ATURAN
+
+              // Pembersih cadangan: buang sisa simbol markdown/emoji kalau model tetap memakainya
+              private fun bersihkan(t: String): String {
+                  var r = t.replace("\r\n", "\n")
+                  r = r.replace(Regex("```[a-zA-Z0-9]*[ \\t]*\\n?"), "")
+                  r = r.replace(Regex("(?m)^[ \\t]*\\|?[-: |]*-[-: |]*\\|?[ \\t]*$"), "")
+                  r = r.replace(Regex("(?m)^[ \\t]*#{1,6}[ \\t]*"), "")
+                  r = r.replace(Regex("(?m)^([ \\t]*)[*+][ \\t]+"), "\$1- ")
+                  r = r.replace(Regex("\\*\\*(.+?)\\*\\*", RegexOption.DOT_MATCHES_ALL), "\$1")
+                  r = r.replace(Regex("__(.+?)__", RegexOption.DOT_MATCHES_ALL), "\$1")
+                  r = r.replace(Regex("(?<![*\\w])\\*([^*\\n]+)\\*(?![*\\w])"), "\$1")
+                  r = r.replace("`", "")
+                  r = r.replace(Regex("[\\x{1F300}-\\x{1FAFF}\\x{2600}-\\x{27BF}\\x{FE0F}\\x{200D}]"), "")
+                  r = r.replace(Regex("\\n{3,}"), "\n\n")
+                  return r.trim()
               }
 
               private fun jsonBody(o: JSONObject): RequestBody =
                   o.toString().toRequestBody("application/json".toMediaType())
 
-              // ---------- Google Gemini ----------
               private fun geminiRequest(key: String, model: String, system: String, q: String): Request {
                   val body = JSONObject()
                       .put("systemInstruction", JSONObject().put("parts",
@@ -829,6 +1148,7 @@ jobs:
                       .put("contents", JSONArray().put(
                           JSONObject().put("role", "user").put("parts",
                               JSONArray().put(JSONObject().put("text", q)))))
+                      .put("generationConfig", JSONObject().put("temperature", 0.2))
                   return Request.Builder()
                       .url("https://generativelanguage.googleapis.com/v1beta/models/" + model + ":generateContent")
                       .header("x-goog-api-key", key)
@@ -849,67 +1169,56 @@ jobs:
                           if (!part.optBoolean("thought", false)) sb.append(part.optString("text"))
                       }
                   }
-                  val out = sb.toString().trim()
+                  val out = bersihkan(sb.toString())
                   return if (out.isEmpty()) "Jawaban kosong. Coba lagi." else out
               }
 
-              // ---------- OpenAI ----------
-              private fun openAiRequest(key: String, model: String, system: String, q: String): Request {
-                  val body = JSONObject()
-                      .put("model", model)
-                      .put("messages", JSONArray()
-                          .put(JSONObject().put("role", "system").put("content", system))
-                          .put(JSONObject().put("role", "user").put("content", q)))
-                  return Request.Builder()
-                      .url("https://api.openai.com/v1/chat/completions")
-                      .header("Authorization", "Bearer " + key)
-                      .post(jsonBody(body))
-                      .build()
-              }
-
-              private fun parseOpenAi(raw: String): String {
-                  val out = JSONObject(raw).getJSONArray("choices").getJSONObject(0)
-                      .getJSONObject("message").optString("content").trim()
-                  return if (out.isEmpty()) "Jawaban kosong. Coba lagi." else out
-              }
+              @Volatile
+              private var rr = 0
 
               suspend fun ask(ctx: Context, question: String, mode: String): String =
                   withContext(Dispatchers.IO) {
-                      val prefs = Ui.prefs(ctx)
-                      val provider = prefs.getString("provider", "gemini") ?: "gemini"
-                      val key = prefs.getString("key_" + provider, "").orEmpty()
-                      if (key.isBlank()) {
-                          return@withContext "Isi API key dulu: buka aplikasi Tanya AI."
+                      if (!Protect.ok(ctx)) {
+                          return@withContext "Aplikasi tidak lolos pemeriksaan keamanan. Pasang ulang APK resmi."
                       }
-                      val defModel = if (provider == "openai") DEF_OPENAI else DEF_GEMINI
-                      val model = prefs.getString("model_" + provider, "").orEmpty().ifBlank { defModel }
-                      val system = systemFor(mode)
-
-                      val req = if (provider == "openai") {
-                          openAiRequest(key, model, system, question)
-                      } else {
-                          geminiRequest(key, model, system, question)
+                      val keys = Secret.keys()
+                      if (keys.isEmpty()) {
+                          return@withContext "API key belum tertanam. Isi API_KEYS_DI_SINI di app/build.gradle.kts lalu build ulang."
                       }
-
-                      http.newCall(req).execute().use { res ->
-                          val raw = res.body?.string().orEmpty()
-                          if (!res.isSuccessful) {
-                              "Error " + res.code + ": " + raw.take(400)
-                          } else {
-                              try {
-                                  if (provider == "openai") parseOpenAi(raw) else parseGemini(raw)
-                              } catch (e: Exception) {
-                                  "Gagal membaca jawaban: " + raw.take(200)
+                      // Gilir key supaya kuota terbagi rata, lalu coba key berikutnya kalau gagal
+                      val start = (rr++ and 0x7fffffff) % keys.size
+                      var lastErr = ""
+                      for (n in keys.indices) {
+                          val key = keys[(start + n) % keys.size]
+                          val req = geminiRequest(key, Ui.model(ctx), systemFor(mode), question)
+                          try {
+                              http.newCall(req).execute().use { res ->
+                                  val raw = res.body?.string().orEmpty()
+                                  if (res.isSuccessful) {
+                                      return@withContext try {
+                                          parseGemini(raw)
+                                      } catch (e: Exception) {
+                                          "Gagal membaca jawaban: " + raw.take(200)
+                                      }
+                                  }
+                                  lastErr = "Error " + res.code + ": " + raw.take(400) +
+                                      (if (res.code == 404 || res.code == 429 || res.code == 503) "\n\nCoba ganti model di aplikasi utama." else "")
+                                  val pindah = res.code == 401 || res.code == 403 || res.code == 429 ||
+                                      (res.code == 400 && raw.contains("API key", ignoreCase = true))
+                                  if (!pindah) return@withContext lastErr
                               }
+                          } catch (e: java.io.IOException) {
+                              lastErr = "Gagal: " + e.message
                           }
                       }
+                      if (keys.size > 1) lastErr + "\n\nSemua " + keys.size + " API key gagal atau kuotanya habis." else lastErr
                   }
           }
           EOF
 
           # ---------------- BOLA MENGAMBANG + PANEL ----------------
-          cat > app/src/main/java/com/example/tanyaai/OverlayService.kt <<'EOF'
-          package com.example.tanyaai
+          cat > app/src/main/java/com/tanyaai/app/OverlayService.kt <<'EOF'
+          package com.tanyaai.app
 
           import android.app.Notification
           import android.app.NotificationChannel
@@ -930,7 +1239,6 @@ jobs:
           import android.view.ViewConfiguration
           import android.view.WindowManager
           import android.view.inputmethod.InputMethodManager
-          import android.widget.FrameLayout
           import android.widget.LinearLayout
           import android.widget.ScrollView
           import android.widget.Toast
@@ -939,17 +1247,18 @@ jobs:
 
           class OverlayService : Service() {
               companion object {
-                  const val ACTION_START = "com.example.tanyaai.START"
-                  const val ACTION_ASK = "com.example.tanyaai.ASK"
-                  const val ACTION_STOP = "com.example.tanyaai.STOP"
+                  const val ACTION_START = "com.tanyaai.app.START"
+                  const val ACTION_ASK = "com.tanyaai.app.ASK"
+                  const val ACTION_STOP = "com.tanyaai.app.STOP"
 
                   @Volatile
                   var instance: OverlayService? = null
               }
 
               private val scope = CoroutineScope(Dispatchers.Main + SupervisorJob())
-              private var bubble: View? = null
+              private val bubbles = LinkedHashMap<String, View>()
               private var panel: View? = null
+              private var panelMode = ""
               private var job: Job? = null
               private var hidden = false
               private lateinit var wm: WindowManager
@@ -970,51 +1279,65 @@ jobs:
                       stopSelf()
                       return START_NOT_STICKY
                   }
+                  startForeground(1, buildNotification())
+                  if (!Protect.ok(this)) {
+                      stopForeground(STOP_FOREGROUND_REMOVE)
+                      stopSelf()
+                      return START_NOT_STICKY
+                  }
                   when (action) {
                       ACTION_ASK -> {
-                          if (Ui.prefs(this).getBoolean("bubble_enabled", false)) showBubble()
+                          if (Ui.prefs(this).getBoolean("bubble_enabled", false)) showBubbles()
                           val q = intent?.getStringExtra("question") ?: ""
                           val mode = intent?.getStringExtra("mode") ?: "umum"
                           openPanel(q, mode)
                       }
-                      else -> showBubble()
+                      else -> showBubbles()
                   }
-                  startForeground(1, buildNotification())
+                  updateNotification()
                   return START_NOT_STICKY
               }
 
-              fun hasBubble(): Boolean = bubble != null
+              fun hasBubble(): Boolean = bubbles.isNotEmpty()
 
-              // Dipanggil dari tombol Volume atas
+              // Dipanggil dari tombol Volume atas: sembunyikan / tampilkan semua bola
               fun toggleBubble() {
-                  val b = bubble ?: return
+                  if (bubbles.isEmpty()) return
                   hidden = !hidden
-                  b.visibility = if (hidden) View.GONE else View.VISIBLE
+                  for (b in bubbles.values) b.visibility = if (hidden) View.GONE else View.VISIBLE
                   if (hidden) removePanel()
                   updateNotification()
               }
 
-              private fun togglePanel() {
-                  if (panel != null) removePanel() else openPanel("", "umum")
+              // Sekali ketuk bola: langsung buka panel di fitur itu (ketuk lagi = tutup)
+              private fun onBubbleTap(mode: String) {
+                  if (panel != null && panelMode == mode) removePanel() else openPanel("", mode)
               }
 
-              // ---------- BOLA ----------
-              private fun showBubble() {
-                  if (bubble != null) return
-                  val ctx: Context = this
-                  val size = Ui.dp(ctx, 56)
+              // ---------- KOTAK FITUR (satu kotak persegi panjang berisi semua fitur) ----------
+              private fun showBubbles() {
+                  if (bubbles.isNotEmpty()) return
                   val dm = resources.displayMetrics
-                  val ball = Ui.ball(ctx)
+                  val w = Ui.dp(this, 112)
+                  val h = Ui.dp(this, Ui.ROW_DP * Ui.FEATURES.size + Ui.PAD_DP * 2)
+                  addBox(w, h, dm.widthPixels - w, (dm.heightPixels * 0.30).toInt())
+                  hidden = false
+              }
+
+              private fun addBox(w: Int, h: Int, x0: Int, y0: Int) {
+                  val ctx: Context = this
+                  val dm = resources.displayMetrics
+                  val box = Ui.featureBox(ctx, Ui.palette(ctx))
                   val lp = WindowManager.LayoutParams(
-                      size, size,
+                      w, h,
                       WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
                       WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
                           WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS,
                       PixelFormat.TRANSLUCENT
                   ).apply {
                       gravity = Gravity.TOP or Gravity.START
-                      x = dm.widthPixels - size
-                      y = (dm.heightPixels * 0.4).toInt()
+                      x = x0
+                      y = y0
                   }
 
                   val slop = ViewConfiguration.get(ctx).scaledTouchSlop
@@ -1024,7 +1347,7 @@ jobs:
                   var ty = 0f
                   var moved = false
 
-                  ball.setOnTouchListener { v, e ->
+                  box.setOnTouchListener { v, e ->
                       when (e.action) {
                           MotionEvent.ACTION_DOWN -> {
                               sx = lp.x
@@ -1047,10 +1370,19 @@ jobs:
                           }
                           MotionEvent.ACTION_UP -> {
                               if (!moved) {
-                                  togglePanel()
+                                  // Cari baris fitur yang diketuk
+                                  val g = v as LinearLayout
+                                  for (i in 0 until g.childCount) {
+                                      val ch = g.getChildAt(i)
+                                      if (e.y >= ch.top && e.y <= ch.bottom) {
+                                          val m = ch.tag as? String
+                                          if (m != null) onBubbleTap(m)
+                                          break
+                                      }
+                                  }
                               } else {
-                                  lp.x = if (lp.x + size / 2 < dm.widthPixels / 2) 0 else dm.widthPixels - size
-                                  lp.y = lp.y.coerceIn(0, dm.heightPixels - size)
+                                  lp.x = if (lp.x + w / 2 < dm.widthPixels / 2) 0 else dm.widthPixels - w
+                                  lp.y = lp.y.coerceIn(0, dm.heightPixels - h)
                                   wm.updateViewLayout(v, lp)
                               }
                               true
@@ -1059,23 +1391,33 @@ jobs:
                       }
                   }
 
-                  wm.addView(ball, lp)
-                  bubble = ball
-                  hidden = false
+                  wm.addView(box, lp)
+                  bubbles["box"] = box
               }
 
-              private fun removeBubble() {
-                  bubble?.let { runCatching { wm.removeView(it) } }
-                  bubble = null
+              private fun removeBubbles() {
+                  for (b in bubbles.values) runCatching { wm.removeView(b) }
+                  bubbles.clear()
               }
 
-              // ---------- PANEL (semua fitur) ----------
+              // ---------- PANEL (satu fitur, kolom teks langsung aktif) ----------
               private fun openPanel(prefill: String, startMode: String) {
                   removePanel()
                   val ctx: Context = this
                   val p = Ui.palette(ctx)
-                  var mode = startMode
+                  val mode = startMode
                   var asked = false
+
+                  val modeName = when (mode) {
+                      "soal" -> "Soal"
+                      "terjemah" -> "Terjemah"
+                      else -> "Umum"
+                  }
+                  val hint = when (mode) {
+                      "soal" -> "Ketik, tempel, atau ubah teks soal di sini"
+                      "terjemah" -> "Ketik atau tempel teks untuk diterjemahkan"
+                      else -> "Ketik atau tempel pertanyaan"
+                  }
 
                   fun mp(top: Int) = LinearLayout.LayoutParams(
                       LinearLayout.LayoutParams.MATCH_PARENT,
@@ -1086,18 +1428,19 @@ jobs:
                       0, LinearLayout.LayoutParams.WRAP_CONTENT, w
                   ).apply { if (!first) leftMargin = Ui.dp(ctx, 8) }
 
-                  val grabber = View(ctx).apply { background = Ui.roundBg(p.fill, 3f, ctx) }
+                  val grabber = View(ctx).apply { background = Ui.roundBg(p.secondary, 3f, ctx) }
 
                   val titleRow = LinearLayout(ctx).apply {
                       orientation = LinearLayout.HORIZONTAL
                       gravity = Gravity.CENTER_VERTICAL
-                      addView(Ui.text(ctx, "Tanya AI", 17f, p.label, true), wt(1f, true))
-                      if (bubble != null) {
-                          addView(Ui.text(ctx, "Volume atas: sembunyi/tampil bola", 11f, p.secondary))
+                      addView(Ui.text(ctx, "Tanya AI · " + modeName, 17f, p.label, true), wt(1f, true))
+                      if (bubbles.isNotEmpty()) {
+                          addView(Ui.text(ctx, "Volume atas: sembunyi/tampil kotak", 11f, p.secondary))
                       }
                   }
 
-                  val input = Ui.input(ctx, p, "Ketik atau tempel pertanyaan", prefill)
+                  val input = Ui.input(ctx, p, hint, prefill)
+                  if (mode == "soal") input.maxLines = 6
                   val answer = Ui.text(ctx, "Jawaban muncul di sini.", 15f, p.secondary)
                   val scroll = ScrollView(ctx).apply { addView(answer) }
 
@@ -1110,7 +1453,7 @@ jobs:
                       val q = input.text.toString().trim()
                       if (q.isEmpty()) {
                           answer.setTextColor(p.secondary)
-                          answer.text = "Ketik atau tempel pertanyaan dulu."
+                          answer.text = "Ketik atau tempel teks dulu."
                           return
                       }
                       asked = true
@@ -1127,22 +1470,6 @@ jobs:
                           }
                           answer.text = r
                       }
-                  }
-
-                  val modeHolder = FrameLayout(ctx)
-                  fun setMode(m: String) {
-                      mode = m
-                      modeHolder.removeAllViews()
-                      modeHolder.addView(
-                          Ui.segmented(
-                              ctx, p,
-                              listOf("umum" to "Umum", "soal" to "Soal", "terjemah" to "Terjemah"),
-                              m
-                          ) { sel ->
-                              setMode(sel)
-                              if (asked) doAsk()
-                          }
-                      )
                   }
 
                   val pasteBtn = Ui.button(ctx, "Tempel", p, false) {
@@ -1186,7 +1513,7 @@ jobs:
                   val bottomRow = LinearLayout(ctx).apply {
                       orientation = LinearLayout.HORIZONTAL
                       addView(copyBtn, wt(1f, true))
-                      if (bubble != null) addView(hideBtn, wt(1.5f, false))
+                      if (bubbles.isNotEmpty()) addView(hideBtn, wt(1.5f, false))
                       addView(closeBtn, wt(1f, false))
                   }
 
@@ -1201,7 +1528,7 @@ jobs:
                   }.apply {
                       orientation = LinearLayout.VERTICAL
                       setPadding(Ui.dp(ctx, 16), Ui.dp(ctx, 8), Ui.dp(ctx, 16), Ui.dp(ctx, 16))
-                      background = Ui.roundBg(p.card, 24f, ctx)
+                      background = Ui.outlineBg(p.bg, p.label, 24f, ctx, 2)
                       elevation = Ui.dp(ctx, 12).toFloat()
                       addView(
                           grabber,
@@ -1213,7 +1540,6 @@ jobs:
                       addView(titleRow)
                       addView(input, mp(10))
                       addView(topRow, mp(8))
-                      addView(modeHolder, mp(8))
                       addView(
                           scroll,
                           LinearLayout.LayoutParams(
@@ -1240,9 +1566,9 @@ jobs:
                           else WindowManager.LayoutParams.SOFT_INPUT_STATE_HIDDEN)
                   }
 
-                  setMode(startMode)
                   wm.addView(root, lp)
                   panel = root
+                  panelMode = mode
                   input.requestFocus()
                   if (prefill.isNotBlank()) doAsk()
               }
@@ -1251,11 +1577,12 @@ jobs:
                   job?.cancel()
                   panel?.let { runCatching { wm.removeView(it) } }
                   panel = null
+                  panelMode = ""
               }
 
               private fun dismissPanel() {
                   removePanel()
-                  if (bubble == null) stopSelf()
+                  if (bubbles.isEmpty()) stopSelf()
               }
 
               // ---------- NOTIFIKASI (selalu tampil, ada tombol Matikan) ----------
@@ -1265,8 +1592,8 @@ jobs:
                       NotificationChannel("tanyaai", "Tanya AI", NotificationManager.IMPORTANCE_LOW)
                   )
                   val msg = when {
-                      hidden -> "Bola tersembunyi. Tekan Volume atas untuk menampilkan."
-                      bubble != null -> "Bola aktif. Ketuk bola untuk membuka panel."
+                      hidden -> "Kotak tersembunyi. Tekan Volume atas untuk menampilkan."
+                      bubbles.isNotEmpty() -> "Ketuk fitur Umum / Soal / Terjemah di kotak untuk langsung mengetik."
                       else -> "Panel jawaban aktif."
                   }
                   val stop = PendingIntent.getService(
@@ -1294,7 +1621,7 @@ jobs:
               override fun onDestroy() {
                   instance = null
                   removePanel()
-                  removeBubble()
+                  removeBubbles()
                   scope.cancel()
                   super.onDestroy()
               }
@@ -1310,11 +1637,34 @@ jobs:
             echo "Font tidak terunduh -> aplikasi otomatis pakai font sistem"
           fi
 
-      - name: Build debug APK
-        run: gradle assembleDebug --no-daemon --stacktrace
+      - name: Siapkan keystore & sidik jari signature
+        env:
+          KS_PASS: ${{ secrets.KS_PASS || 'tanyaai-ks-pass' }}
+        run: |
+          mkdir -p app
+          if [ ! -f app/release.jks ]; then
+            keytool -genkeypair -keystore app/release.jks -alias tanyaai \
+              -keyalg RSA -keysize 2048 -validity 10000 \
+              -storepass "$KS_PASS" -keypass "$KS_PASS" -dname "CN=TanyaAI"
+          fi
+          SHA=$(keytool -list -v -keystore app/release.jks -alias tanyaai -storepass "$KS_PASS" \
+            | grep 'SHA256:' | head -1 | sed 's/.*SHA256: *//' | tr -d ':' | tr 'A-Z' 'a-z')
+          echo "CERT_SHA256=$SHA" >> "$GITHUB_ENV"
+
+      - name: Build release APK (key AI Studio ditanam + R8 + cek signature)
+        env:
+          AISTUDIO_MODEL: ${{ vars.AISTUDIO_MODEL }}
+          KS_PATH: ${{ github.workspace }}/app/release.jks
+          KS_PASS: ${{ secrets.KS_PASS || 'tanyaai-ks-pass' }}
+          KS_ALIAS: tanyaai
+        run: |
+          if grep -q "\"ISI_API_KEY_1\"" app/build.gradle.kts; then
+            echo "::warning::API key pertama belum diisi di kode (ISI_API_KEY_1). APK tetap jadi, tapi AI belum bisa menjawab."
+          fi
+          gradle assembleRelease --no-daemon --stacktrace
 
       - name: Upload APK
         uses: actions/upload-artifact@v4
         with:
-          name: TanyaAI-debug-apk
-          path: app/build/outputs/apk/debug/app-debug.apk
+          name: TanyaAI-release-apk
+          path: app/build/outputs/apk/release/app-release.apk
