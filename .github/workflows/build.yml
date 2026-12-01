@@ -1,6 +1,5 @@
 # Taruh di: .github/workflows/build.yml  (repo GitHub kosong pun bisa)
-# SEBELUM build: Settings -> Secrets and variables -> Actions
-#   API key ditulis langsung di kode (cari: API_KEYS_DI_SINI di app/build.gradle.kts di bawah), boleh banyak key, tanpa GitHub Secrets.
+#   API key ditulis langsung di kode (cari: API_KEY_DI_SINI di app/build.gradle.kts di bawah), satu key saja, tanpa GitHub Secrets.
 #   Model bisa diganti langsung di aplikasi (kartu Google AI Studio). Bawaan: gemini-3.5-flash-lite
 # Jalankan: tab Actions -> "Build Tanya AI APK" -> Run workflow
 # Hasil: Artifacts -> TanyaAI-release-apk  (APK release, signed, R8 obfuscated)
@@ -71,20 +70,10 @@ jobs:
               id("org.jetbrains.kotlin.android")
           }
 
-          // ---- API key AI Studio: tulis langsung di sini (apa adanya) ----
-          // Boleh lebih dari satu. Tambah baris baru untuk key tambahan (pisahkan dengan koma).
-          // Aplikasi menggilir key, dan otomatis pindah ke key lain kalau kuota habis atau key gagal.
-          val API_KEYS_DI_SINI = listOf(
-              "AQ.Ab8RN6Iqq5rfgdyl0Iwp1YoNzleVsNBIpJtDv-2jcXNa1cBdjg",
-              "AQ.Ab8RN6JlbLIBAQ9aarMfCQXabrGravYlmx5EUmq37Kq8Ddwu7A",
-              "AQ.Ab8RN6JZsI6Wh3W8fLCzcr32y1Bu11i4VDTfrbV2B6Wz6GlPpw",
-              "AQ.Ab8RN6Jwac8UivpeKkTa9HXXmo6Q3VN8uCp2gS9PG6_3IDNGdQ"
-          )
+          // ---- API key AI Studio: tulis langsung di sini (apa adanya), satu key saja ----
+          val API_KEY_DI_SINI = "AQ.Ab8RN6KZvCX0Ocw50SFQGS_oNs6Zi4ZDyTynO-_2WQfTI8fJRQ"
 
-          val rawKey: String = API_KEYS_DI_SINI
-              .map { it.trim() }
-              .filter { it.isNotEmpty() && !it.startsWith("ISI_API_KEY") }
-              .joinToString(",")
+          val rawKey: String = API_KEY_DI_SINI.trim()
           val rawModel: String = (System.getenv("AISTUDIO_MODEL") ?: "").trim().ifEmpty { "gemini-3.5-flash-lite" }
           val certSha: String = (System.getenv("CERT_SHA256") ?: "").trim().lowercase().replace(":", "")
 
@@ -671,8 +660,7 @@ jobs:
 
           // API key AI Studio (diisi saat build dari kode)
           object Secret {
-              fun keys(): List<String> =
-                      BuildConfig.API_KEY.split(",").map { it.trim() }.filter { it.isNotEmpty() }
+              fun key(): String = BuildConfig.API_KEY.trim()
           }
 
           // Pemeriksaan anti-bongkar: signature APK, debugger, hook (Frida/Xposed)
@@ -748,6 +736,8 @@ jobs:
           import android.widget.Toast
 
           class MainActivity : Activity() {
+
+              private var lastTest = ""
 
               override fun onCreate(savedInstanceState: Bundle?) {
                   super.onCreate(savedInstanceState)
@@ -937,13 +927,13 @@ jobs:
                   }
 
                   // Kartu AI Studio (key & model sudah ditanam, tidak bisa diubah dari aplikasi)
-                  val keyOk = Secret.keys().isNotEmpty()
+                  val keyOk = Secret.key().isNotEmpty()
                   val aiCard = Ui.card(c, p).apply {
                       val row = LinearLayout(c).apply {
                           orientation = LinearLayout.HORIZONTAL
                           gravity = Gravity.CENTER_VERTICAL
                           addView(Ui.heading(c, p, R.drawable.ic_spark, "Google AI Studio (Gemini)"), weight1())
-                          addView(Ui.status(c, p, keyOk, "Siap (" + Secret.keys().size + " key)", "Key belum ada"))
+                          addView(Ui.status(c, p, keyOk, "Siap", "Key belum ada"))
                       }
                       addView(row)
                       addView(Ui.text(c, "Pilih model gratis (ketuk untuk ganti):", 13f, p.secondary), lp(8))
@@ -965,10 +955,27 @@ jobs:
                           addView(row, lp(6))
                       }
                       addView(
+                          Ui.button(c, "Tes koneksi API key", p, false) {
+                              Toast.makeText(c, "Menguji...", Toast.LENGTH_SHORT).show()
+                              Thread {
+                                  val r = try {
+                                      AiClient.test(c)
+                                  } catch (e: Exception) {
+                                      "Gagal: " + e.message
+                                  }
+                                  c.runOnUiThread {
+                                      lastTest = r
+                                      render()
+                                  }
+                              }.start()
+                          }, lp(10)
+                      )
+                      if (lastTest.isNotEmpty()) addView(Ui.text(c, lastTest, 12f, p.label), lp(8))
+                      addView(
                           Ui.text(
                               c,
-                              if (keyOk) Secret.keys().size.toString() + " API key tertanam. Permintaan digilir antar key, dan otomatis pindah ke key lain kalau kuota habis."
-                              else "API key belum tertanam. Isi API_KEYS_DI_SINI di app/build.gradle.kts lalu jalankan build ulang.",
+                              if (keyOk) "API key sudah tertanam di aplikasi."
+                              else "API key belum tertanam. Isi API_KEY_DI_SINI di app/build.gradle.kts lalu jalankan build ulang.",
                               12f, p.secondary
                           ), lp(4)
                       )
@@ -1174,46 +1181,77 @@ jobs:
                   return if (out.isEmpty()) "Jawaban kosong. Coba lagi." else out
               }
 
-              @Volatile
-              private var rr = 0
+              // Diagnosa: uji key (daftar model + 1 permintaan) dan tampilkan model flash yang tersedia
+              fun test(ctx: Context): String {
+                  val k = Secret.key()
+                  if (k.isEmpty()) return "Tidak ada API key tertanam."
+                  val model = Ui.model(ctx)
+                  var flash = ""
+                  val listCode = try {
+                      val r = Request.Builder()
+                          .url("https://generativelanguage.googleapis.com/v1beta/models?pageSize=200")
+                          .header("x-goog-api-key", k)
+                          .build()
+                      http.newCall(r).execute().use { res ->
+                          val raw = res.body?.string().orEmpty()
+                          if (res.isSuccessful) {
+                              val arr = JSONObject(raw).optJSONArray("models")
+                              if (arr != null) {
+                                  val names = ArrayList<String>()
+                                  for (j in 0 until arr.length()) {
+                                      val n = arr.getJSONObject(j).optString("name").removePrefix("models/")
+                                      if (n.contains("flash") && !n.contains("image") &&
+                                          !n.contains("tts") && !n.contains("live")
+                                      ) names.add(n)
+                                  }
+                                  flash = names.take(12).joinToString("\n")
+                              }
+                          }
+                          res.code
+                      }
+                  } catch (e: Exception) {
+                      -1
+                  }
+                  val genCode = try {
+                      http.newCall(geminiRequest(k, model, "Balas OK", "Halo")).execute().use { it.code }
+                  } catch (e: Exception) {
+                      -1
+                  }
+                  val sb = StringBuilder()
+                  sb.append("Key (" + k.take(3) + ", " + k.length + " huruf): daftar model " + listCode + ", " + model + " " + genCode)
+                  sb.append("\n\n200 = berhasil. 401 = key ditolak. 404 = model tidak ada. 429 = kuota habis.")
+                  if (flash.isNotEmpty()) sb.append("\n\nModel flash yang tersedia untuk key ini:\n" + flash)
+                  return sb.toString()
+              }
 
               suspend fun ask(ctx: Context, question: String, mode: String): String =
                   withContext(Dispatchers.IO) {
                       if (!Protect.ok(ctx)) {
                           return@withContext "Aplikasi tidak lolos pemeriksaan keamanan. Pasang ulang APK resmi."
                       }
-                      val keys = Secret.keys()
-                      if (keys.isEmpty()) {
-                          return@withContext "API key belum tertanam. Isi API_KEYS_DI_SINI di app/build.gradle.kts lalu build ulang."
+                      val key = Secret.key()
+                      if (key.isEmpty()) {
+                          return@withContext "API key belum tertanam. Isi API_KEY_DI_SINI di app/build.gradle.kts lalu build ulang."
                       }
-                      // Gilir key supaya kuota terbagi rata, lalu coba key berikutnya kalau gagal
-                      val start = (rr++ and 0x7fffffff) % keys.size
-                      var lastErr = ""
-                      for (n in keys.indices) {
-                          val key = keys[(start + n) % keys.size]
-                          val req = geminiRequest(key, Ui.model(ctx), systemFor(mode), question)
-                          try {
-                              http.newCall(req).execute().use { res ->
-                                  val raw = res.body?.string().orEmpty()
-                                  if (res.isSuccessful) {
-                                      return@withContext try {
-                                          parseGemini(raw)
-                                      } catch (e: Exception) {
-                                          "Gagal membaca jawaban: " + raw.take(200)
-                                      }
+                      val req = geminiRequest(key, Ui.model(ctx), systemFor(mode), question)
+                      try {
+                          http.newCall(req).execute().use { res ->
+                              val raw = res.body?.string().orEmpty()
+                              if (res.isSuccessful) {
+                                  try {
+                                      parseGemini(raw)
+                                  } catch (e: Exception) {
+                                      "Gagal membaca jawaban: " + raw.take(200)
                                   }
-                                  lastErr = "Error " + res.code + ": " + raw.take(400) +
-                                      (if (res.code == 401) "\n\nPeriksa API key (harus lengkap, tanpa spasi) atau coba ganti model di aplikasi utama."
+                              } else {
+                                  "Error " + res.code + ": " + raw.take(400) +
+                                      (if (res.code == 401) "\n\nBuka aplikasi utama lalu tekan Tes koneksi API key untuk melihat key atau model yang bermasalah."
                                        else if (res.code == 404 || res.code == 429 || res.code == 503) "\n\nCoba ganti model di aplikasi utama." else "")
-                                  val pindah = res.code == 401 || res.code == 403 || res.code == 429 ||
-                                      (res.code == 400 && raw.contains("API key", ignoreCase = true))
-                                  if (!pindah) return@withContext lastErr
                               }
-                          } catch (e: java.io.IOException) {
-                              lastErr = "Gagal: " + e.message
                           }
+                      } catch (e: java.io.IOException) {
+                          "Gagal: " + e.message
                       }
-                      if (keys.size > 1) lastErr + "\n\nSemua " + keys.size + " API key gagal (tidak valid atau kuota habis)." else lastErr
                   }
           }
           EOF
@@ -1660,8 +1698,8 @@ jobs:
           KS_PASS: ${{ secrets.KS_PASS || 'tanyaai-ks-pass' }}
           KS_ALIAS: tanyaai
         run: |
-          if grep -q "\"ISI_API_KEY_1\"" app/build.gradle.kts; then
-            echo "::warning::API key pertama belum diisi di kode (ISI_API_KEY_1). APK tetap jadi, tapi AI belum bisa menjawab."
+          if grep -q "\"ISI_API_KEY" app/build.gradle.kts; then
+            echo "::warning::API key belum diisi di kode (API_KEY_DI_SINI). APK tetap jadi, tapi AI belum bisa menjawab."
           fi
           gradle assembleRelease --no-daemon --stacktrace
 
