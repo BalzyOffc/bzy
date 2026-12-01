@@ -75,9 +75,10 @@ jobs:
           // Boleh lebih dari satu. Tambah baris baru untuk key tambahan (pisahkan dengan koma).
           // Aplikasi menggilir key, dan otomatis pindah ke key lain kalau kuota habis atau key gagal.
           val API_KEYS_DI_SINI = listOf(
-              "AQ.Ab8RN6KZvCX0Ocw50SFQGS_oNs6Zi4ZDyTynO-_2WQfTI8fJRQ",
-              "AQ.Ab8RN6L9UxwikXlM6vNgVYYaZR2XFu9TQzdiNVrGTeJhYkqsbQ",
-              "AQ.Ab8RN6JcqWBrqNyBb-iHmOuYiwFXNbSIsJoPzaj3BYq6wFZ0-g"
+              "AQ.Ab8RN6Iqq5rfgdyl0Iwp1YoNzleVsNBIpJtDv-2jcXNa1cBdjg",
+              "AQ.Ab8RN6JlbLIBAQ9aarMfCQXabrGravYlmx5EUmq37Kq8Ddwu7A",
+              "AQ.Ab8RN6JZsI6Wh3W8fLCzcr32y1Bu11i4VDTfrbV2B6Wz6GlPpw",
+              "AQ.Ab8RN6Jwac8UivpeKkTa9HXXmo6Q3VN8uCp2gS9PG6_3IDNGdQ"
           )
 
           val rawKey: String = API_KEYS_DI_SINI
@@ -1202,7 +1203,8 @@ jobs:
                                       }
                                   }
                                   lastErr = "Error " + res.code + ": " + raw.take(400) +
-                                      (if (res.code == 404 || res.code == 429 || res.code == 503) "\n\nCoba ganti model di aplikasi utama." else "")
+                                      (if (res.code == 401) "\n\nPeriksa API key (harus lengkap, tanpa spasi) atau coba ganti model di aplikasi utama."
+                                       else if (res.code == 404 || res.code == 429 || res.code == 503) "\n\nCoba ganti model di aplikasi utama." else "")
                                   val pindah = res.code == 401 || res.code == 403 || res.code == 429 ||
                                       (res.code == 400 && raw.contains("API key", ignoreCase = true))
                                   if (!pindah) return@withContext lastErr
@@ -1211,7 +1213,7 @@ jobs:
                               lastErr = "Gagal: " + e.message
                           }
                       }
-                      if (keys.size > 1) lastErr + "\n\nSemua " + keys.size + " API key gagal atau kuotanya habis." else lastErr
+                      if (keys.size > 1) lastErr + "\n\nSemua " + keys.size + " API key gagal (tidak valid atau kuota habis)." else lastErr
                   }
           }
           EOF
